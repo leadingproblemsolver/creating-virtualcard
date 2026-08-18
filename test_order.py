@@ -1,70 +1,50 @@
-# tests focus on invariants + transition correctness
+from state import LifecycleState, ShipmentState, transition_on_provider_result
 
 
-"""
-Tests for ordering workflow.
-
-Invariant focus:
-- State transitions are correct for success/failure scenarios.
-- Orchestration calls transition logic exactly once per provider response.
-- Read-only commands don't regress state.
-"""
-
-import pytest
-
-from state import LifecycleState, load_state, save_state, transition_on_provider_result, ShipmentState
-
-
-def test_order_virtual_card_success_moves_to_provisioned():
-    shipment_id = "s1"
-    st = load_state(shipment_id)
-
-    provider_result = {
-        "ok": True,
+def test_success_moves_to_provisioned():
+    st = ShipmentState("s1", LifecycleState.ORDERING)
+    result = {
+        "outcome": "success",
         "provider_order_id": "prov-1",
         "virtual_card_reference": "vc-1",
         "masked_pan": "4111********1111",
     }
-
-    new_st, resp = transition_on_provider_result(
-        st, cmd="order_virtual_card", provider_result=provider_result
-    )
-
+    new_st, resp = transition_on_provider_result(st, "order_virtual_card", result)
     assert new_st.state == LifecycleState.PROVISIONED
     assert new_st.virtual_card_reference == "vc-1"
     assert resp["state"] == "provisioned"
 
 
-def test_order_virtual_card_failure_marks_failed():
-    shipment_id = "s2"
-    st = load_state(shipment_id)
+def test_timeout_is_unknown_not_failed():
+    st = ShipmentState("s2", LifecycleState.ORDERING)
+    result = {"outcome": "unknown", "error_message": "timeout"}
+    new_st, resp = transition_on_provider_result(st, "order_virtual_card", result)
+    assert new_st.state == LifecycleState.UNKNOWN
+    assert resp["error_code"] == "UNKNOWN_PROVIDER_OUTCOME"
 
-    provider_result = {
-        "ok": False,
-        "error_code": "PROVIDER_ERROR",
-        "error_message": "boom",
-    }
 
-    new_st, resp = transition_on_provider_result(
-        st, cmd="order_virtual_card", provider_result=provider_result
-    )
-
+def test_explicit_rejection_is_failed():
+    st = ShipmentState("s3", LifecycleState.ORDERING)
+    result = {"outcome": "failed", "error_code": "400", "error_message": "bad request"}
+    new_st, resp = transition_on_provider_result(st, "order_virtual_card", result)
     assert new_st.state == LifecycleState.FAILED
-    assert resp["error_code"] == "PROVIDER_ERROR"
 
 
-def test_status_read_does_not_regress():
-    shipment_id = "s3"
-    st = ShipmentState(shipment_id=shipment_id, state=LifecycleState.PROVISIONED)
-    save_state(shipment_id, st)
-
-    provider_result = {"ok": True, "status": "PENDING"}
-
-    new_st, resp = transition_on_provider_result(
-        st, cmd="get_card_status", provider_result=provider_result
-    )
-
+def test_status_read_never_regresses_provisioned():
+    st = ShipmentState("s4", LifecycleState.PROVISIONED, virtual_card_reference="vc-1")
+    result = {"ok": True, "status": "PENDING"}
+    new_st, _ = transition_on_provider_result(st, "get_card_status", result, is_read=True)
     assert new_st.state == LifecycleState.PROVISIONED
 
 
-
+def test_independent_status_can_verify_card():
+    st = ShipmentState("s5", LifecycleState.UNKNOWN)
+    result = {
+        "ok": True,
+        "status": "ACTIVE",
+        "virtual_card_reference": "vc-5",
+        "provider_order_id": "ord-5",
+    }
+    new_st, resp = transition_on_provider_result(st, "get_card_status", result, is_read=True)
+    assert new_st.state == LifecycleState.VERIFIED
+    assert resp["state"] == "verified"

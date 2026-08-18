@@ -1,0 +1,7 @@
+.env
+*.p12
+*.pem
+*.key
+.virtual_card_state.json
+__pycache__/
+.pytest_cache/
